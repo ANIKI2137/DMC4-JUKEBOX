@@ -1,0 +1,12 @@
+LIBRARY winmm.dll
+EXPORTS
+mciSendStringW@16
+mciGetErrorStringW@12
+waveOutOpen@24
+waveOutPrepareHeader@12
+waveOutUnprepareHeader@12
+waveOutWrite@12
+waveOutReset@4
+waveOutClose@4
+waveOutPause@4
+waveOutRestart@4

@@ -1,0 +1,36 @@
+DMC4 JUKEBOX v1.11 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
+
+Plays your own music tracks instead of the game's combat and (optionally) boss music, with an in-game panel.
+Fan-made, free, non-commercial, not affiliated with Capcom. No game files or music are included or modified; it is a
+dsound.dll proxy loaded next to the game. The panel background is Devil May Cry 4 promotional artwork (c) Capcom,
+used here for a free fan project. Use at your own risk. Back up your saves if you like to be careful.
+
+INSTALL
+ 1. Copy dsound.dll, DMC4_Jukebox.ini and the DMC4_Jukebox folder into the game folder (next to DevilMayCry4_DX9.exe).
+ 2. Put mp3 / flac / wav / wma / m4a files into DMC4_Jukebox\music.
+ 3. Start the game. F9 opens the panel.
+ It coexists with DMC4Hook (that one uses dinput8.dll). To uninstall, delete dsound.dll.
+ Some antivirus programs distrust any unsigned dsound.dll; the full source is in the source folder.
+
+USE
+ F9   open / close the panel (mouse works too). Tabs: Combat (Nero / Dante regular fights), Bosses (a track per boss
+      or "the game's own music"), Options (volume, track mode, mute the game's music, boss replacement,
+      unique fights, track name on screen). BackgroundOpacity in the ini (0-100, default 35) sets the picture; 0 = plain panel.
+ Hotkeys: Up/Down choose, Enter use, Left/Right change, P preview, Tab next tab, Esc back,
+      M track mode, D mute game music, B boss replacement, U unique fights, R rescan the music folder,
+      F7 / F8 previous / next combat track, Shift+F7 / F8 previous / next boss track.
+ Files can be added while the game runs: open the panel and press R.
+ Cutscenes are never touched, and everything after Sanctus Diabolica keeps the game's own music.
+ FLAC tracks are normalised to roughly the game's loudness and follow the in-game music volume.
+
+IF SOMETHING IS WRONG
+ Settings are in DMC4_Jukebox.ini (all optional). Log=1 writes DMC4_Jukebox.log next to the exe: attach it when
+ you report a problem and say what you heard and where (mission, room).
+
+TESTED
+ Missions 1 to 20 incl. the mission 19 boss rush, secret missions, Gallery and retry/continue menus on the original Steam
+ DX9 version. Other versions (Special Edition, DX10) are not supported.
+
+BUILDING
+ See source\build.sh (clang + lld-link + llvm-dlltool; source\imports\*.def create the import libraries; no CRT or
+ other libraries). Add -DNO_BG to leave the background picture out.
