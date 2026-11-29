@@ -109,7 +109,7 @@ static WCHAR g_dir[300];        // exe directory incl. trailing backslash
 static WCHAR g_ini[320];
 static WCHAR g_musicDir[320];
 static int g_bgOp = 35;   // panel background picture opacity, percent (0 = off)
-static int g_normOn = 1, g_normPct = 12;   // normalisation: FLAC tracks are brought to a common loudness (RMS = g_normPct % of full scale)
+static int g_normOn = 1, g_normPct = 12, g_normLufs = -16;   // normalisation: FLAC tracks are brought to a common loudness (RMS = g_normPct % of full scale)
 static int   g_vol = 100;        // 0..100
 static int   g_mode = 0;        // 0 repeat selected, 1 sequential, 2 shuffle
 static int   g_duck = 1;
@@ -162,6 +162,7 @@ static volatile int g_keepActive = 0;   // the stock music now playing is an amb
 static int g_keepIds[8], g_nKeep = 0;   // game music ids that are never muted in a boss room (victory jingle etc.)
 static int g_menuIds[8], g_nMenu = 0; static volatile int g_menuMusic = 0; static volatile int g_menuSnap = 0;   // the game's statue / shop music: it plays over a paused fight and must stay audible
 static int g_danteIds[16], g_nDante = 0; static volatile int g_danteFight = 0; static volatile DWORD g_dantePlay = 0; static int g_dpId[16], g_dpRoom[16], g_nDp = 0; static volatile int g_danteSure = 0; static volatile DWORD g_dantePend = 0;   // Dante's boss theme (known id@room) started before the combat flag
+static int DanteRoom(int room) { for (int q = 0; q < g_nDp; q++) if (g_dpRoom[q] == room) return 1; return 0; }   // room where the game's boss-style Dante fight is known to happen
 static int g_uniqIds[16], g_nUniq = 0;   // the game's music ids of the unique first-encounter fights
 static int InList(const int* a, int n, int v) { for (int i = 0; i < n; i++) if (a[i] == v) return 1; return 0; }
 static int SpecialStock(int room) { return g_specOn == 2 && g_uniqueFight; }   // unique-music room whose own combat music we keep
@@ -180,7 +181,7 @@ static void LoadCfg(void)
 {
     WCHAR t[64];
     g_logOn = GetPrivateProfileIntW(L"Jukebox", L"Log", 1, g_ini);
-    g_bgOp = GetPrivateProfileIntW(L"Jukebox", L"BackgroundOpacity", 35, g_ini); if (g_bgOp < 0) g_bgOp = 0; if (g_bgOp > 100) g_bgOp = 100; g_normOn = GetPrivateProfileIntW(L"Jukebox", L"NormalizeTracks", 1, g_ini); g_normPct = GetPrivateProfileIntW(L"Jukebox", L"NormalizeTargetPercent", 12, g_ini); if (g_normPct < 2) g_normPct = 2; if (g_normPct > 40) g_normPct = 40;
+    g_bgOp = GetPrivateProfileIntW(L"Jukebox", L"BackgroundOpacity", 35, g_ini); if (g_bgOp < 0) g_bgOp = 0; if (g_bgOp > 100) g_bgOp = 100; g_normOn = GetPrivateProfileIntW(L"Jukebox", L"NormalizeTracks", 1, g_ini); g_normPct = GetPrivateProfileIntW(L"Jukebox", L"NormalizeTargetPercent", 12, g_ini); if (g_normPct < 2) g_normPct = 2; if (g_normPct > 40) g_normPct = 40; g_normLufs = (int)GetPrivateProfileIntW(L"Jukebox", L"NormalizeTargetLUFS", (UINT)-16, g_ini); if (g_normLufs > 0 || g_normLufs < -40) g_normLufs = 0;   // 0 = use the older RMS method
     g_vol = GetPrivateProfileIntW(L"Jukebox", L"Volume", 100, g_ini); if (g_vol < 0) g_vol = 0; if (g_vol > 100) g_vol = 100;
     g_mode = GetPrivateProfileIntW(L"Jukebox", L"Mode", 0, g_ini); if (g_mode < 0 || g_mode > 2) g_mode = 0;
     g_duck = GetPrivateProfileIntW(L"Jukebox", L"DuckGameMusic", 1, g_ini);
@@ -466,8 +467,54 @@ static int FlacLoad(const WCHAR* path, short** outPcm, DWORD* outFrames, DWORD* 
     return ok;
 }
 // cache so that a FLAC is already decoded when the fight starts
-typedef struct { WCHAR path[620]; short* pcm; DWORD frames, rate; volatile int state; double rms; int pk; } FCache;   // state 0 empty, 1 loading, 2 ready, 3 failed
+typedef struct { WCHAR path[620]; short* pcm; DWORD frames, rate; volatile int state; double rms; int pk; double lufs; } FCache;   // state 0 empty, 1 loading, 2 ready, 3 failed
 static FCache g_fc[2];
+// ---- loudness (ITU-R BS.1770 / EBU R128 integrated loudness, LUFS) - no CRT, x87 for the few math functions needed
+static double X87Log2(double x) { double r; __asm__("fld1\n\tfldl %1\n\tfyl2x\n\tfstpl %0" : "=m"(r) : "m"(x) : "st", "st(1)"); return r; }
+static double X87Exp2(double y)
+{
+    int n = (int)(y >= 0 ? y + 0.5 : y - 0.5); double f = y - (double)n, r;
+    __asm__("fldl %1\n\tf2xm1\n\tfstpl %0" : "=m"(r) : "m"(f) : "st");
+    union { double d; unsigned long long u; } s; s.u = (unsigned long long)(n + 1023) << 52;
+    return (r + 1.0) * s.d;
+}
+static double X87Tan(double x) { double r; __asm__("fldl %1\n\tfptan\n\tfstp %%st(0)\n\tfstpl %0" : "=m"(r) : "m"(x) : "st", "st(1)"); return r; }
+static double PowD(double b, double e) { return X87Exp2(e * X87Log2(b)); }
+static double Log10D(double x) { return X87Log2(x) * 0.30102999566398119521; }
+static int Loudness(const short* pcm, DWORD frames, DWORD rate, double* out)   // stereo 16-bit; 1 = ok
+{
+    DWORD step = rate / 10; if (rate < 8000 || frames < step * 4) return 0;
+    DWORD nsub = frames / step;
+    double* sub = (double*)VirtualAlloc(0, (nsub + 1) * 8, 0x3000, 4); if (!sub) return 0;
+    const double PI = 3.14159265358979323846;
+    double a1[2], a2[2], b0[2], b1[2], b2[2];
+    { double f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196, K = X87Tan(PI * f0 / (double)rate), Vh = PowD(10.0, G / 20.0), Vb = PowD(Vh, 0.4996667741545416);
+      double a0 = 1.0 + K / Q + K * K; b0[0] = (Vh + Vb * K / Q + K * K) / a0; b1[0] = 2.0 * (K * K - Vh) / a0; b2[0] = (Vh - Vb * K / Q + K * K) / a0; a1[0] = 2.0 * (K * K - 1.0) / a0; a2[0] = (1.0 - K / Q + K * K) / a0; }
+    { double f0 = 38.13547087602444, Q = 0.5003270373238773, K = X87Tan(PI * f0 / (double)rate);
+      double a0 = 1.0 + K / Q + K * K; b0[1] = 1.0; b1[1] = -2.0; b2[1] = 1.0; a1[1] = 2.0 * (K * K - 1.0) / a0; a2[1] = (1.0 - K / Q + K * K) / a0; }
+    double s[2][2][4]; for (int c = 0; c < 2; c++) for (int t = 0; t < 2; t++) for (int q = 0; q < 4; q++) s[c][t][q] = 0;   // [channel][stage]{x1,x2,y1,y2}
+    for (DWORD k = 0; k < nsub; k++) {
+        double acc = 0; const short* p = pcm + (unsigned long long)k * step * 2;
+        for (DWORD i = 0; i < step; i++) for (int c = 0; c < 2; c++) {
+            double x = (double)p[i * 2 + c] * (1.0 / 32768.0);
+            double* z = s[c][0]; double y = b0[0] * x + b1[0] * z[0] + b2[0] * z[1] - a1[0] * z[2] - a2[0] * z[3]; z[1] = z[0]; z[0] = x; z[3] = z[2]; z[2] = y;
+            x = y; z = s[c][1]; y = b0[1] * x + b1[1] * z[0] + b2[1] * z[1] - a1[1] * z[2] - a2[1] * z[3]; z[1] = z[0]; z[0] = x; z[3] = z[2]; z[2] = y;
+            acc += y * y;
+        }
+        sub[k] = acc;
+    }
+    DWORD nb = nsub - 3; double inv = 1.0 / (4.0 * (double)step);
+    double absThr = PowD(10.0, (-70.0 + 0.691) / 10.0), sum = 0; DWORD cnt = 0;
+    for (DWORD j = 0; j < nb; j++) { double e = (sub[j] + sub[j + 1] + sub[j + 2] + sub[j + 3]) * inv; if (e > absThr) { sum += e; cnt++; } }
+    int ok = 0;
+    if (cnt) {
+        double relThr = sum / (double)cnt * 0.1, sum2 = 0; DWORD cnt2 = 0;
+        for (DWORD j = 0; j < nb; j++) { double e = (sub[j] + sub[j + 1] + sub[j + 2] + sub[j + 3]) * inv; if (e > absThr && e > relThr) { sum2 += e; cnt2++; } }
+        if (cnt2) { *out = -0.691 + 10.0 * Log10D(sum2 / (double)cnt2); ok = 1; }
+    }
+    VirtualFree(sub, 0, 0x8000);
+    return ok;
+}
 static void NormStats(const short* pcm, DWORD frames, double* rms, int* pk)   // loudness: RMS over the whole track, peak for the clipping guard
 {
     double sum = 0; int pe = 1; DWORD n2 = frames * 2;
@@ -480,7 +527,7 @@ static DWORD WINAPI PreloadThread(LPVOID p)
 {
     FCache* c = (FCache*)p; short* pcm = 0; DWORD fr = 0, rt = 0;
     SetThreadPriority(GetCurrentThread(), -1);   // background work: below normal, so it never competes with the game's own threads
-    if (FlacLoad(c->path, &pcm, &fr, &rt)) { NormStats(pcm, fr, &c->rms, &c->pk); c->pcm = pcm; c->frames = fr; c->rate = rt; c->state = 2; } else c->state = 3;
+    if (FlacLoad(c->path, &pcm, &fr, &rt)) { NormStats(pcm, fr, &c->rms, &c->pk); { double lu; c->lufs = Loudness(pcm, fr, rt, &lu) ? lu : -1000.0; } c->pcm = pcm; c->frames = fr; c->rate = rt; c->state = 2; } else c->state = 3;
     return 0;
 }
 static void Preload(int slot, const WCHAR* path)    // path == 0: clear
@@ -495,16 +542,21 @@ static void Preload(int slot, const WCHAR* path)    // path == 0: clear
 }
 static int FlacOpen(const WCHAR* path)
 {
-    short* pcm = 0; DWORD frames = 0, rate = 0; int got = 0; double crms = 0; int cpk = 0;
+    short* pcm = 0; DWORD frames = 0, rate = 0; int got = 0; double crms = 0, clufs = -1000.0; int cpk = 0;
     for (int i = 0; i < 2 && !got; i++) if (g_fc[i].state == 2 && !lstrcmpiW(g_fc[i].path, path)) {
-        pcm = g_fc[i].pcm; frames = g_fc[i].frames; rate = g_fc[i].rate; crms = g_fc[i].rms; cpk = g_fc[i].pk; got = 1; Log("flac: using preloaded copy");   // the copy stays in the cache and is reused: no second decode after the fight
+        pcm = g_fc[i].pcm; frames = g_fc[i].frames; rate = g_fc[i].rate; crms = g_fc[i].rms; cpk = g_fc[i].pk; clufs = g_fc[i].lufs; got = 1; Log("flac: using preloaded copy");   // the copy stays in the cache and is reused: no second decode after the fight
     }
     if (!got && !FlacLoad(path, &pcm, &frames, &rate)) return 0;
     g_fpcm = pcm; g_fpShared = got; g_fframes = frames; g_fpos = 0; g_normGain = 1.0f;
     if (g_normOn && frames > 1000) {   // loudness: RMS over the whole track, peak for the clipping guard
         double rms; int pk; if (got && crms > 0) { rms = crms; pk = cpk; } else NormStats(pcm, frames, &rms, &pk);
-        double g = (double)g_normPct / 100.0 * 32768.0 / rms; if (g > 4.0) g = 4.0; if (g * pk > 32767.0 * 0.97) g = 32767.0 * 0.97 / pk;
-        g_normGain = (float)g; Log("normalise: track RMS %d%% of full scale, peak %d%%, gain x%d.%02d", (int)(rms * 100.0 / 32768.0 + 0.5), pk * 100 / 32768, (int)g, (int)((g - (int)g) * 100.0));
+        double lu = clufs; if (!got && g_normLufs != 0) { if (!Loudness(pcm, frames, rate, &lu)) lu = -1000.0; }
+        double g; int byLufs = g_normLufs != 0 && lu > -999.0;
+        if (byLufs) g = PowD(10.0, ((double)g_normLufs - lu) / 20.0); else g = (double)g_normPct / 100.0 * 32768.0 / rms;
+        if (g > 4.0) g = 4.0; if (g * pk > 32767.0 * 0.97) g = 32767.0 * 0.97 / pk;
+        g_normGain = (float)g;
+        if (byLufs) Log("normalise: loudness %d.%d LUFS (target %d), peak %d%%, gain x%d.%02d", (int)lu, (int)((lu < 0 ? -lu : lu) * 10.0) % 10, g_normLufs, pk * 100 / 32768, (int)g, (int)((g - (int)g) * 100.0));
+        else Log("normalise: track RMS %d%% of full scale, peak %d%%, gain x%d.%02d", (int)(rms * 100.0 / 32768.0 + 0.5), pk * 100 / 32768, (int)g, (int)((g - (int)g) * 100.0));
     }
     WORD fmt[9]; unsigned* fm = (unsigned*)fmt;   // WAVEFORMATEX, 18 bytes
     fmt[0] = 1; fmt[1] = 2; fm[1] = rate; fm[2] = rate * 4; fmt[6] = 4; fmt[7] = 16; fmt[8] = 0;
@@ -1073,6 +1125,18 @@ static DWORD ClassOf(DWORD obj)
     return (DWORD)((void* (__attribute__((fastcall)) *)(void*, void*))vt[4])((void*)obj, 0);
 }
 // returns 1 if a boss-class enemy exists; records all class names seen
+static int PlayerChar(void)   // the character the game is really running: 1 = Dante, 0 = Nero, -1 = unknown (class name of the player object)
+{
+    DWORD med = RD(0xE558B8); if (!med) return -1;
+    DWORD pl = RD(med + 0x24); if (!pl || IsBadReadPtr((void*)pl, 0x70)) return -1;
+    DWORD dti = ClassOf(pl); if (!dti) return -1;
+    const char* nm = (const char*)RD(dti + 4); if (!nm || IsBadReadPtr(nm, 16)) return -1;
+    static char last[16];
+    char cn[16]; int i = 0; for (; i < 15 && nm[i] >= 32 && nm[i] < 127; i++) cn[i] = nm[i]; cn[i] = 0;
+    { int diff = 0; for (int k = 0; k < 16; k++) if (last[k] != cn[k]) diff = 1; if (diff) { for (int k = 0; k < 16; k++) last[k] = cn[k]; Log("player object class: %s", cn); } }
+    if (nm[0] == 'u' && nm[1] == 'P' && nm[2] == 'l' && nm[3] == 'a' && nm[4] == 'y' && nm[5] == 'e' && nm[6] == 'r') { if (nm[7] == 'D') return 1; if (nm[7] == 'N') return 0; }
+    return -1;
+}
 static int ScanEnemies(void)
 {
     g_scanMembers = 0; DWORD root = RD(0xE552CC); if (!root) return 0;
@@ -1340,7 +1404,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
         { int rm = CurrentRoom(); if (rm < 65000) g_cutPlay = 0; g_inCut = rm >= 65000 && !g_cutPlay; if (rm != 600 && rm < 65000 && rm != g_curRoom) { g_curRoom = rm; g_uniqueFight = 0; g_curBoss = -1; g_roomEnter = now; g_diagUntil = now + 8000; g_bossFight = 0; combatState = 0; lastCombatRaw = 0; g_fastCutUntil = now + 600; g_softUntil = now + 600; muteLast = 0; dpos = 0.0f; if (raw) g_ignoreRaw = 1; raw = 0;   // new room: the old fight's music ends
               { int inEnd = InList(g_endRooms, g_nEndRooms, rm); if (g_sawEnd) { if (inEnd) { g_endgame = 1; g_endEnd = now; Log("endgame: the game's own music from here on"); } g_sawEnd = 0; } else if (!inEnd && g_endgame) { g_endgame = 0; Log("endgame over"); } } if (rm < 0 && (g_endgame || g_sawEnd)) { g_endgame = 0; g_sawEnd = 0; Log("endgame over (menu / loading screen)"); } int bi = 0; for (int q = 0; q < g_nBossRooms; q++) if (g_bossRooms[q] == rm) bi = 1;
               g_roomBoss = bi; uiDirty = 1; g_nSeen = 0; Log("room %d%s", rm, bi ? " (boss room)" : ""); if (bi && (raw || combatState || (g_open && !g_openedBoss))) { g_bossHold = now + 3000; g_holdStart = now; Log("boss room entered during a fight: keeping the stock combat music muted for 3 s"); } ProbeGame("room"); } }
-        if (now - scanNext >= (DWORD)((raw || combatState) ? 100 : 250)) { scanNext = now; g_scanAt = now; int rdy = GameplayReady(); int bn = rdy ? ScanEnemies() : 0; int realBoss = bn; static int noEnBlock = 0, noEnLatch = 0;
+        if (now - scanNext >= (DWORD)((raw || combatState) ? 100 : 250)) { scanNext = now; g_scanAt = now; int rdy = GameplayReady(); if (rdy) { int pc = PlayerChar(); if (pc >= 0 && pc != g_dantePl) { g_dantePl = pc; Log("player character: %s (from the game's player object)", pc ? "Dante" : "Nero"); } } int bn = rdy ? ScanEnemies() : 0; int realBoss = bn; static int noEnBlock = 0, noEnLatch = 0;
               if (!raw && !combatState) noEnBlock = 0; else if (rdy && g_scanMembers > 0) noEnBlock = 1;   // a fight that has had enemies is never Dante: an empty gap between waves must not start the boss track
               if (noEnLatch && g_scanMembers > 0) { noEnLatch = 0; noEnBlock = 1; g_bossFight = 0; Log("enemies appeared: not a Dante fight"); }
               { static DWORD noEn = 0; if (g_bossNoEnemy && rdy && raw && !noEnBlock && g_scanMembers == 0 && !InList(g_noEnIgn, g_nNoEnIgn, g_curRoom)) { if (!noEn) noEn = now; if (now - noEn >= (DWORD)(InList(g_fastRooms, g_nFastRooms, g_curRoom) ? g_fastMs : g_bossNoEnemyMs)) bn = 1; } else noEn = 0; }   // combat with no enemy objects = Dante (a player-type fighter)
@@ -1382,7 +1446,8 @@ static DWORD WINAPI JukeThread(LPVOID u)
 
         if (want) {
             int learnedBoss = 0; for (int q = 0; q < g_nBossEnt; q++) if (g_boss[q].room == g_curRoom && !g_inBossRoom && g_curBoss < 0) learnedBoss = 1;
-            int scanWait = learnedBoss && !wantPreview && g_rawEdge && g_scanAt < g_rawEdge && now - g_rawEdge < 400;   // a boss was met in this room before: let one enemy scan run first so a boss fight never starts with the regular track
+            int danteWait = !wantPreview && g_rawEdge && now - g_rawEdge < 450 && !g_inBossRoom && g_curBoss < 0 && (g_danteSure || (g_danteFight && g_dantePlay && g_scanAt < g_dantePlay) || (DanteRoom(g_curRoom) && !g_danteFight && (int)(g_lastPlay - g_rawEdge) < -150));   // Dante boss fight (or a room where it can happen, until the game's combat theme has shown which kind of fight this is): never open a regular combat track before the enemy scan has recognised him
+            int scanWait = danteWait || (learnedBoss && !wantPreview && g_rawEdge && g_scanAt < g_rawEdge && now - g_rawEdge < 400);   // a boss was met in this room before: let one enemy scan run first so a boss fight never starts with the regular track
             if (!g_open && (raw || wantPreview) && !scanWait) {   // a closed track is only (re)started by a real combat flag, never by the 'fight still on' wait after the flag dropped (quit / cutscene skip)
                 int idx = wantPreview ? g_preview : PickTrack(1); int openRes = 0;
                 if (now < g_failUntil) { }
@@ -1436,6 +1501,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
             int t0 = RegSel(); if (g_mode != 0 && !g_inBossRoom && g_curBoss < 0) { int nx = PickTrack(0); if (nx > 0) t0 = nx; }   // sequential / shuffle: decode the track that will really play next
             pp[0] = 0; if (t0 > 0 && t0 <= g_n && HasExt(g_tr[t0 - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[t0 - 1]); } Preload(0, pp);
             { int bs = g_selB; if (g_curBoss >= 0 && g_boss[g_curBoss].sel >= 0) bs = g_boss[g_curBoss].sel; else for (int q = 0; q < g_nBossEnt; q++) if (g_boss[q].room == g_curRoom && g_boss[q].sel >= 0) { bs = g_boss[q].sel; break; }
+              if (bs <= 0 && g_curBoss < 0 && DanteRoom(g_curRoom)) for (int q = 0; q < g_nBossEnt; q++) if (NameEq(g_boss[q].cls, "Dante") && g_boss[q].sel >= 0) { bs = g_boss[q].sel; break; }   /* Dante's boss track ready before his fight starts (first time in this session) */
               pp[0] = 0; if (g_bossOn && bs > 0 && HasExt(g_tr[bs - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[bs - 1]); }
               if (!pp[0]) { int os = g_dantePl ? g_sel : g_selD; if (os > 0 && os <= g_n && os != RegSel() && HasExt(g_tr[os - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[os - 1]); } }   /* no boss track to prepare: have the other character's regular track ready (Nero <-> Dante, e.g. mission 12 starts as Dante) */
               Preload(1, pp); } }

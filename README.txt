@@ -1,4 +1,4 @@
-DMC4 JUKEBOX v1.11.1 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
+DMC4 JUKEBOX v1.11.4 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
 
 Plays your own music tracks instead of the game's combat and (optionally) boss music, with an in-game panel.
 Fan-made, free, non-commercial, not affiliated with Capcom. No game files or music are included or modified; it is a
@@ -21,7 +21,7 @@ USE
       F7 / F8 previous / next combat track, Shift+F7 / F8 previous / next boss track.
  Files can be added while the game runs: open the panel and press R.
  Cutscenes are never touched, and everything after Sanctus Diabolica keeps the game's own music.
- FLAC tracks are normalised to roughly the game's loudness and follow the in-game music volume.
+ FLAC tracks are normalised by perceived loudness (LUFS) to roughly the game's level and follow the in-game music volume.
 
 IF SOMETHING IS WRONG
  Settings are in DMC4_Jukebox.ini (all optional). Log=1 writes DMC4_Jukebox.log next to the exe: attach it when
@@ -34,6 +34,19 @@ TESTED
 BUILDING
  See source\build.sh (clang + lld-link + llvm-dlltool; source\imports\*.def create the import libraries; no CRT or
  other libraries). Add -DNO_BG to leave the background picture out.
+
+CHANGES IN 1.11.4
+ - The plugin now asks the game which character you are really playing (Nero or Dante) instead of guessing it from the last
+   battle theme. Fixes fights with their own music (e.g. the bridge fight), where the tab of the other character was used.
+
+CHANGES IN 1.11.3
+ - Volume matching of FLAC tracks now uses perceived loudness (ITU-R BS.1770 / EBU R128 LUFS, target -16, ini: NormalizeTargetLUFS)
+   instead of plain RMS, so bright or very dynamic tracks no longer sound louder than others. NormalizeTargetLUFS=0 brings back the old method.
+
+CHANGES IN 1.11.2
+ - Boss Dante fights (mission 1, mission 10): a regular combat track can no longer start for a moment before Dante is recognised
+   as a boss. The plugin waits (at most ~0.4 s) for the game's combat theme and the first enemy scan in those rooms, and prepares
+   Dante's boss track in advance.
 
 CHANGES IN 1.11.1
  - Shuffle ("track mode") now really picks from all tracks, not only the ones already loaded; it never repeats the
