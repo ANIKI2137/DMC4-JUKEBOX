@@ -26,6 +26,8 @@ IMP DWORD WINAPI GetSystemDirectoryW(LPWSTR, DWORD);
 IMP void WINAPI Sleep(DWORD);
 IMP DWORD WINAPI GetTickCount(void);
 static DWORD MyTid(void) { DWORD t; __asm__ volatile("movl %%fs:0x24, %0" : "=r"(t)); return t; }
+IMP int WINAPI SetThreadPriority(HANDLE, int);
+IMP HANDLE WINAPI GetCurrentThread(void);
 IMP HANDLE WINAPI CreateThread(void*, DWORD, DWORD (WINAPI*)(LPVOID), LPVOID, DWORD, DWORD*);
 IMP BOOL WINAPI DisableThreadLibraryCalls(HMODULE);
 IMP HANDLE WINAPI CreateFileA(LPCSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
@@ -464,49 +466,56 @@ static int FlacLoad(const WCHAR* path, short** outPcm, DWORD* outFrames, DWORD* 
     return ok;
 }
 // cache so that a FLAC is already decoded when the fight starts
-typedef struct { WCHAR path[620]; short* pcm; DWORD frames, rate; volatile int state; } FCache;   // state 0 empty, 1 loading, 2 ready, 3 failed
+typedef struct { WCHAR path[620]; short* pcm; DWORD frames, rate; volatile int state; double rms; int pk; } FCache;   // state 0 empty, 1 loading, 2 ready, 3 failed
 static FCache g_fc[2];
+static void NormStats(const short* pcm, DWORD frames, double* rms, int* pk)   // loudness: RMS over the whole track, peak for the clipping guard
+{
+    double sum = 0; int pe = 1; DWORD n2 = frames * 2;
+    for (DWORD k = 0; k < n2; k++) { int v = pcm[k]; sum += (double)v * (double)v; int a = v < 0 ? -v : v; if (a > pe) pe = a; }
+    double q2 = n2 ? sum / (double)n2 : 0, r; __asm__("sqrtsd %1, %0" : "=x"(r) : "x"(q2)); if (r < 1.0) r = 1.0;
+    *rms = r; *pk = pe;
+}
+static int g_fpShared = 0;   // 1: the open track plays straight from a cache slot's buffer (the cache owns it unless a slot is re-used meanwhile)
 static DWORD WINAPI PreloadThread(LPVOID p)
 {
     FCache* c = (FCache*)p; short* pcm = 0; DWORD fr = 0, rt = 0;
-    if (FlacLoad(c->path, &pcm, &fr, &rt)) { c->pcm = pcm; c->frames = fr; c->rate = rt; c->state = 2; } else c->state = 3;
+    SetThreadPriority(GetCurrentThread(), -1);   // background work: below normal, so it never competes with the game's own threads
+    if (FlacLoad(c->path, &pcm, &fr, &rt)) { NormStats(pcm, fr, &c->rms, &c->pk); c->pcm = pcm; c->frames = fr; c->rate = rt; c->state = 2; } else c->state = 3;
     return 0;
 }
 static void Preload(int slot, const WCHAR* path)    // path == 0: clear
 {
     FCache* c = &g_fc[slot];
     if (c->state == 1) return;
-    if (!path || !path[0]) { if (c->state == 2 && c->pcm) VirtualFree(c->pcm, 0, 0x8000); c->pcm = 0; c->state = 0; c->path[0] = 0; return; }
+    if (!path || !path[0]) { if (c->state == 2 && c->pcm) { if (c->pcm == g_fpcm && g_fpShared) g_fpShared = 0; else VirtualFree(c->pcm, 0, 0x8000); } c->pcm = 0; c->state = 0; c->path[0] = 0; return; }
     if (c->state != 0 && !lstrcmpiW(c->path, path)) return;
-    if (c->state == 2 && c->pcm) VirtualFree(c->pcm, 0, 0x8000);
+    if (c->state == 2 && c->pcm) { if (c->pcm == g_fpcm && g_fpShared) g_fpShared = 0; else VirtualFree(c->pcm, 0, 0x8000); }   // still playing from it: the player keeps the buffer and frees it on close
     c->pcm = 0; lstrcpyW(c->path, path); c->state = 1;
     CreateThread(0, 0, PreloadThread, c, 0, 0);
 }
 static int FlacOpen(const WCHAR* path)
 {
-    short* pcm = 0; DWORD frames = 0, rate = 0; int got = 0;
+    short* pcm = 0; DWORD frames = 0, rate = 0; int got = 0; double crms = 0; int cpk = 0;
     for (int i = 0; i < 2 && !got; i++) if (g_fc[i].state == 2 && !lstrcmpiW(g_fc[i].path, path)) {
-        pcm = g_fc[i].pcm; frames = g_fc[i].frames; rate = g_fc[i].rate; g_fc[i].pcm = 0; g_fc[i].state = 0; g_fc[i].path[0] = 0; got = 1; Log("flac: using preloaded copy");
+        pcm = g_fc[i].pcm; frames = g_fc[i].frames; rate = g_fc[i].rate; crms = g_fc[i].rms; cpk = g_fc[i].pk; got = 1; Log("flac: using preloaded copy");   // the copy stays in the cache and is reused: no second decode after the fight
     }
     if (!got && !FlacLoad(path, &pcm, &frames, &rate)) return 0;
-    g_fpcm = pcm; g_fframes = frames; g_fpos = 0; g_normGain = 1.0f;
+    g_fpcm = pcm; g_fpShared = got; g_fframes = frames; g_fpos = 0; g_normGain = 1.0f;
     if (g_normOn && frames > 1000) {   // loudness: RMS over the whole track, peak for the clipping guard
-        double sum = 0; int pk = 1; DWORD n2 = frames * 2;
-        for (DWORD k = 0; k < n2; k++) { int v = pcm[k]; sum += (double)v * (double)v; int a = v < 0 ? -v : v; if (a > pk) pk = a; }
-        double q2 = sum / (double)n2, rms; __asm__("sqrtsd %1, %0" : "=x"(rms) : "x"(q2)); if (rms < 1.0) rms = 1.0;
+        double rms; int pk; if (got && crms > 0) { rms = crms; pk = cpk; } else NormStats(pcm, frames, &rms, &pk);
         double g = (double)g_normPct / 100.0 * 32768.0 / rms; if (g > 4.0) g = 4.0; if (g * pk > 32767.0 * 0.97) g = 32767.0 * 0.97 / pk;
         g_normGain = (float)g; Log("normalise: track RMS %d%% of full scale, peak %d%%, gain x%d.%02d", (int)(rms * 100.0 / 32768.0 + 0.5), pk * 100 / 32768, (int)g, (int)((g - (int)g) * 100.0));
     }
     WORD fmt[9]; unsigned* fm = (unsigned*)fmt;   // WAVEFORMATEX, 18 bytes
     fmt[0] = 1; fmt[1] = 2; fm[1] = rate; fm[2] = rate * 4; fmt[6] = 4; fmt[7] = 16; fmt[8] = 0;
-    if (waveOutOpen(&g_hwo, 0xFFFFFFFF, fmt, 0, 0, 0) != 0) { Log("flac: waveOutOpen failed"); VirtualFree(pcm, 0, 0x8000); g_fpcm = 0; return 0; }
+    if (waveOutOpen(&g_hwo, 0xFFFFFFFF, fmt, 0, 0, 0) != 0) { Log("flac: waveOutOpen failed"); if (!g_fpShared) VirtualFree(pcm, 0, 0x8000); g_fpcm = 0; g_fpShared = 0; return 0; }
     for (int i = 0; i < NB; i++) { memset(g_fhdr[i], 0, 32); g_fhdr[i][0] = (unsigned)g_fbuf[i]; g_fhdr[i][1] = BF * 4; g_fq[i] = 0; waveOutPrepareHeader(g_hwo, g_fhdr[i], 32); }
     return 1;
 }
 static void FlacClose(void)
 {
     if (g_hwo) { waveOutReset(g_hwo); for (int i = 0; i < NB; i++) waveOutUnprepareHeader(g_hwo, g_fhdr[i], 32); waveOutClose(g_hwo); g_hwo = 0; }
-    if (g_fpcm) { VirtualFree(g_fpcm, 0, 0x8000); g_fpcm = 0; }
+    if (g_fpcm) { if (!g_fpShared) VirtualFree(g_fpcm, 0, 0x8000); g_fpcm = 0; g_fpShared = 0; }
     g_isFlac = 0;
 }
 static void FlacPump(void)
@@ -1101,8 +1110,8 @@ static int ScanEnemies(void)
 // ---------------------------------------------------------------- main loop
 static float g_gain = 0, g_gainTarget = 0; static int g_intro = 0; static DWORD g_softUntil = 0;   // g_intro: slow fade-in only when a track has just been opened; g_softUntil: cuts that may fade out gently
 static int   g_origBgm = -1, g_wroteBgm = 0;
-static unsigned g_rng = 12345;
-static int Rand(int n) { g_rng = g_rng * 1664525u + 1013904223u; return (int)((g_rng >> 8) % (unsigned)n); }
+static unsigned g_rng = 12345; static int g_nextPick = 0;   // g_nextPick: the next regular track for sequential / shuffle, decided once and kept until it has started (so it can be decoded ahead)
+static int Rand(int n) { g_rng = g_rng * 1664525u + 1013904223u; return (int)((g_rng >> 16) % (unsigned)n); }
 
 static int ActiveSel(void) { if (g_endgame || g_inCut || g_noMission || SpecialStock(g_curRoom)) return 0; return g_inBossRoom ? (g_bossOn ? BossSel() : 0) : RegSel(); }
 static int PickTrack(int startOfFight)
@@ -1111,7 +1120,8 @@ static int PickTrack(int startOfFight)
     int sel = ActiveSel(); if (!sel) return 0;
     if (g_inBossRoom || g_curBoss >= 0 || g_mode == 0) return sel;
     if (g_mode == 1) return g_playIdx ? (g_playIdx % g_n) + 1 : sel;
-    return 1 + Rand(g_n);
+    if (g_nextPick < 1 || g_nextPick > g_n) { int r = 1 + Rand(g_n), t = 0; while (g_n > 1 && r == g_playIdx && t++ < 12) r = 1 + Rand(g_n); g_nextPick = r; }   // no immediate repeat
+    return g_nextPick;
 }
 static void SelectTrackFor(int ctx, int s)
 {
@@ -1376,7 +1386,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
             if (!g_open && (raw || wantPreview) && !scanWait) {   // a closed track is only (re)started by a real combat flag, never by the 'fight still on' wait after the flag dropped (quit / cutscene skip)
                 int idx = wantPreview ? g_preview : PickTrack(1); int openRes = 0;
                 if (now < g_failUntil) { }
-                else if (idx > 0 && idx <= g_n && (openRes = OpenTrack(idx)) == 1) { g_intro = 1; if (!g_openLogged && g_rawEdge) { g_openLogged = 1; Log("timing: replacement track started %d ms after combat flag", (int)(now - g_rawEdge)); } g_openedBoss = g_inBossRoom ? 1 : 0; Log("track pick: opened %d, selected %d, mode %d, dante %d", idx, actSel, g_mode, g_dantePl); WCHAR b[200], nm[120]; ShortName(nm, g_tr[idx - 1], 60); wsprintfW(b, L"\x266A %s", nm); Toast(b); uiDirty = 1; }
+                else if (idx > 0 && idx <= g_n && (openRes = OpenTrack(idx)) == 1) { g_intro = 1; if (!g_openLogged && g_rawEdge) { g_openLogged = 1; Log("timing: replacement track started %d ms after combat flag", (int)(now - g_rawEdge)); } g_openedBoss = g_inBossRoom ? 1 : 0; if (idx == g_nextPick) g_nextPick = 0; Log("track pick: opened %d, selected %d, mode %d, dante %d", idx, actSel, g_mode, g_dantePl); WCHAR b[200], nm[120]; ShortName(nm, g_tr[idx - 1], 60); wsprintfW(b, L"\x266A %s", nm); Toast(b); uiDirty = 1; }
                 else if (openRes == 2) { }
                 else if (idx > 0) { g_preview = 0; g_failUntil = now + 4000; }
             } else if (g_mciPaused) { if (g_isFlac) waveOutRestart(g_hwo); else mciSendStringW(L"resume jbtrk", 0, 0, 0); g_mciPaused = 0; }
@@ -1384,7 +1394,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
               g_gainTarget = menuNow ? 0.0f : (pausedLong ? (tg < (float)g_pauseVol / 100.0f ? tg : (float)g_pauseVol / 100.0f) : tg); }   // pause menu: subdued like the game's own music
             if (g_open && MciMode() == 0) {                 // track finished
                 if (g_mode == 0 || g_preview) { if (g_isFlac) FlacRestart(); else mciSendStringW(L"play jbtrk from 0", 0, 0, 0); }
-                else { int nx = PickTrack(0); if (nx > 0 && OpenTrack(nx) == 1) { g_volDirty = 1; } }
+                else { int nx = PickTrack(0); if (nx > 0 && OpenTrack(nx) == 1) { g_volDirty = 1; if (nx == g_nextPick) g_nextPick = 0; } }
             }
         } else if (g_open) {
             if (hold) { if (!g_mciPaused) { if (g_isFlac) waveOutPause(g_hwo); else mciSendStringW(L"pause jbtrk", 0, 0, 0); g_mciPaused = 1; } g_gainTarget = 1; }
@@ -1422,8 +1432,9 @@ static DWORD WINAPI JukeThread(LPVOID u)
             if (g_getterHooked && !g_playHooked) HookPlay();
             float sc = 1.0f - duckPos * (float)g_duckAmount / 100.0f; if (sc < 0) sc = 0; g_duckScale = sc;
         }
-        if (now - preNext >= 1500) { preNext = now; WCHAR pp[620]; 
-            pp[0] = 0; if (RegSel() > 0 && HasExt(g_tr[RegSel() - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[RegSel() - 1]); } Preload(0, pp);
+        if (now - preNext >= 1500 && !(combatState && g_open)) { preNext = now; WCHAR pp[620];   // never start a decode while a fight is on and its music is already playing 
+            int t0 = RegSel(); if (g_mode != 0 && !g_inBossRoom && g_curBoss < 0) { int nx = PickTrack(0); if (nx > 0) t0 = nx; }   // sequential / shuffle: decode the track that will really play next
+            pp[0] = 0; if (t0 > 0 && t0 <= g_n && HasExt(g_tr[t0 - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[t0 - 1]); } Preload(0, pp);
             { int bs = g_selB; if (g_curBoss >= 0 && g_boss[g_curBoss].sel >= 0) bs = g_boss[g_curBoss].sel; else for (int q = 0; q < g_nBossEnt; q++) if (g_boss[q].room == g_curRoom && g_boss[q].sel >= 0) { bs = g_boss[q].sel; break; }
               pp[0] = 0; if (g_bossOn && bs > 0 && HasExt(g_tr[bs - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[bs - 1]); }
               if (!pp[0]) { int os = g_dantePl ? g_sel : g_selD; if (os > 0 && os <= g_n && os != RegSel() && HasExt(g_tr[os - 1], L".flac")) { lstrcpyW(pp, g_musicDir); lstrcatW(pp, g_tr[os - 1]); } }   /* no boss track to prepare: have the other character's regular track ready (Nero <-> Dante, e.g. mission 12 starts as Dante) */

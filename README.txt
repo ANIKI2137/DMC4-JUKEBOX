@@ -1,4 +1,4 @@
-DMC4 JUKEBOX v1.11 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
+DMC4 JUKEBOX v1.11.1 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
 
 Plays your own music tracks instead of the game's combat and (optionally) boss music, with an in-game panel.
 Fan-made, free, non-commercial, not affiliated with Capcom. No game files or music are included or modified; it is a
@@ -34,3 +34,10 @@ TESTED
 BUILDING
  See source\build.sh (clang + lld-link + llvm-dlltool; source\imports\*.def create the import libraries; no CRT or
  other libraries). Add -DNO_BG to leave the background picture out.
+
+CHANGES IN 1.11.1
+ - Shuffle ("track mode") now really picks from all tracks, not only the ones already loaded; it never repeats the
+   track that just played, and the next track is prepared right after a fight ends.
+ - A FLAC is decoded once and reused for every following fight (before, it was decoded again right after each fight
+   started, which used a lot of memory and CPU for large files). Loudness analysis also happens in the background.
+ - No new decoding starts while a fight's music is playing.
