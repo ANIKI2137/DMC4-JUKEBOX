@@ -1,9 +1,0 @@
-LIBRARY user32.dll
-EXPORTS
-wsprintfA
-wsprintfW
-wvsprintfA@12
-GetAsyncKeyState@4
-GetForegroundWindow@0
-GetWindowThreadProcessId@8
-GetDesktopWindow@0
