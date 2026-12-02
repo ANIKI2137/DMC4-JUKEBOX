@@ -1,4 +1,4 @@
-DMC4 JUKEBOX v1.11.4 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
+DMC4 JUKEBOX v1.11.5 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
 
 Plays your own music tracks instead of the game's combat and (optionally) boss music, with an in-game panel.
 Fan-made, free, non-commercial, not affiliated with Capcom. No game files or music are included or modified; it is a
@@ -28,12 +28,19 @@ IF SOMETHING IS WRONG
  you report a problem and say what you heard and where (mission, room).
 
 TESTED
- Missions 1 to 20 incl. the mission 19 boss rush, secret missions, Gallery and retry/continue menus on the original Steam
- DX9 version. Other versions (Special Edition, DX10) are not supported.
+ Missions 1 to 20 incl. the mission 19 boss rush, secret missions, Gallery, retry/continue menus and the title screen's
+ benchmark on the original Steam DX9 version. Other versions (Special Edition, DX10) are not supported.
 
 BUILDING
  See source\build.sh (clang + lld-link + llvm-dlltool; source\imports\*.def create the import libraries; no CRT or
  other libraries). Add -DNO_BG to leave the background picture out.
+
+CHANGES IN 1.11.5
+ - Fixed music misbehaving in the title screen's benchmark: the jukebox used to react to each of the benchmark's internal
+   scene changes as if they were real room transitions (blip of stock music, then a custom track, then a silence, then
+   another custom track). The plugin now recognises the benchmark showcase directly (the player object's class name
+   carries an extra suffix there that never appears during real gameplay) and leaves the game's own music alone for
+   its entire run, including the end-of-benchmark score screen.
 
 CHANGES IN 1.11.4
  - The plugin now asks the game which character you are really playing (Nero or Dante) instead of guessing it from the last
