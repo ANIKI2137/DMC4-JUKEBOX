@@ -138,7 +138,8 @@ static DWORD g_rawEdge = 0; static int g_muteLogged = 1, g_openLogged = 1; stati
 static int g_leaving = 0, g_bgmPre = 0; static int g_cutPlay = 0; static DWORD g_endEnd = 0; static DWORD g_roomEnter = 0, g_diagUntil = 0;
 static int g_noEnPending = 0;   // fast room, fight with no enemy objects yet: wait to see whether it is Dante before starting any track
 static int g_ignoreRaw = 0;   // after a room change the game's combat flag lingers for a while: ignore it until it drops
-static DWORD g_fastCutUntil = 0; static int g_noMission = 0, g_nonMis[8], g_nNonMis = 0, g_missionOff = 0xE8;   // benchmark / title: game struct flag says 'not in a mission'
+static DWORD g_fastCutUntil = 0; static int g_noMission = 0;   // true while the benchmark showcase is detected (see g_benchMode)
+static volatile int g_benchMode = 0;   // the player object's class name carries a suffix beyond "uPlayerDante"/"uPlayerNero" (seen only in the benchmark showcase, never in real gameplay)
 static int g_inCut = 0;   // cutscene / loading room (id >= 65000): no replacement music
 static int g_fastRooms[16], g_nFastRooms = 0, g_fastMs = 250;   // rooms where an enemy-less fight is reliably Dante
 static int g_endRooms[16], g_nEndRooms = 0; static char g_endCls[16]; static int g_sawEnd = 0, g_endgame = 0;   // after this boss: leave the game's own music alone
@@ -215,7 +216,6 @@ static void LoadCfg(void)
     { WCHAR bc[300]; GetPrivateProfileStringW(L"Jukebox", L"BossClasses", L"uEm018,uEm019,uEm021,uEm022,uEm023,uEm025,uEm026,uEm029,uEm030,uEm031", bc, 300, g_ini); ParseBossClasses(bc); }
     { WCHAR t[200]; GetPrivateProfileStringW(L"Jukebox", L"NoEnemyIgnoreRooms", L"700", t, 200, g_ini); g_nNoEnIgn = ParseInts(t, g_noEnIgn, 16);
       GetPrivateProfileStringW(L"Jukebox", L"NoEnemyFastRooms", L"0,408", t, 200, g_ini); g_nFastRooms = ParseInts(t, g_fastRooms, 16); g_fastMs = GetPrivateProfileIntW(L"Jukebox", L"NoEnemyFastMs", 250, g_ini);
-      GetPrivateProfileStringW(L"Jukebox", L"NonMissionRooms", L"", t, 200, g_ini); g_nNonMis = ParseInts(t, g_nonMis, 8); g_missionOff = GetPrivateProfileIntW(L"Jukebox", L"MissionFlagOffset", 0xE8, g_ini);
       GetPrivateProfileStringW(L"Jukebox", L"EndgameRooms", L"13,11", t, 200, g_ini); g_nEndRooms = ParseInts(t, g_endRooms, 16);
       GetPrivateProfileStringW(L"Jukebox", L"EndgameClass", L"uEm030", t, 200, g_ini); { int k = 0; while (t[k] && k < 14) { g_endCls[k] = (char)t[k]; k++; } g_endCls[k] = 0; } }
     { WCHAR rc[200]; GetPrivateProfileStringW(L"Jukebox", L"BossRoomClasses", L"", rc, 200, g_ini); ParseRoomClass(rc); }
@@ -1134,6 +1134,13 @@ static int PlayerChar(void)   // the character the game is really running: 1 = D
     static char last[16];
     char cn[16]; int i = 0; for (; i < 15 && nm[i] >= 32 && nm[i] < 127; i++) cn[i] = nm[i]; cn[i] = 0;
     { int diff = 0; for (int k = 0; k < 16; k++) if (last[k] != cn[k]) diff = 1; if (diff) { for (int k = 0; k < 16; k++) last[k] = cn[k]; Log("player object class: %s", cn); } }
+    int isDante = nm[0] == 'u' && nm[1] == 'P' && nm[2] == 'l' && nm[3] == 'a' && nm[4] == 'y' && nm[5] == 'e' && nm[6] == 'r' && nm[7] == 'D';
+    int isNero  = nm[0] == 'u' && nm[1] == 'P' && nm[2] == 'l' && nm[3] == 'a' && nm[4] == 'y' && nm[5] == 'e' && nm[6] == 'r' && nm[7] == 'N';
+    if (isDante || isNero) {   // real gameplay: class name is exactly "uPlayerDante" / "uPlayerNero"; the benchmark showcase appends a suffix (seen truncated as "...DanteBen" / "...NeroBenc" -> "...Benchmark")
+        int baseLen = isDante ? 12 : 11;
+        int nb = nm[baseLen] ? 1 : 0;
+        if (nb != g_benchMode) { g_benchMode = nb; Log(nb ? "player class has a suffix beyond the base name: treating this as the benchmark showcase (jukebox stepping back)" : "player class is the plain base name: real gameplay, jukebox active"); }
+    }
     if (nm[0] == 'u' && nm[1] == 'P' && nm[2] == 'l' && nm[3] == 'a' && nm[4] == 'y' && nm[5] == 'e' && nm[6] == 'r') { if (nm[7] == 'D') return 1; if (nm[7] == 'N') return 0; }
     return -1;
 }
@@ -1393,7 +1400,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
         if (combatState != g_stateCombat) { g_stateCombat = combatState; uiDirty = 1; Log("combat %s", combatState ? "START" : "END"); if (!combatState) g_diagUntil = now + 9000; if (combatState) { if (g_inCut) { g_cutPlay = 1; g_inCut = 0; Log("fight began while the game reports a cutscene room: treating it as gameplay"); } } else { g_cutPlay = 0; g_uniqueFight = 0; if (g_endgame) g_endEnd = now; } if (!combatState) g_diagUntil = now + 8000; if (combatState) ProbeGame("combat"); if (combatState && g_mode == 1 && g_playIdx) { /* sequential: next track */ } }
 
         int rdyNow = GameplayReady(); if (!raw) g_noEnPending = 0;
-        { DWORD gg = RD(0xE552C8), aa = gg ? RD(gg + 0x3830) : 0; g_noMission = (rdyNow && aa && g_nNonMis && InList(g_nonMis, g_nNonMis, (int)RD(aa + 0x6C)) && RD(aa + g_missionOff) == 0) ? 1 : 0; }
+        g_noMission = g_benchMode;   // benchmark showcase detected from the player object's class name (see PlayerChar); the room-list/struct-flag heuristic this used to rely on turned out to flip mid-benchmark and was dropped
         int paused = GamePaused(); if (!paused) { g_menuMusic = 0; g_menuSnap = 0; }
         int menuNow = g_menuMusic && paused;
         // the mission menu / loading screen (pause value 216 or 215) after the credits: the next mission has begun, even though the game keeps reporting the cutscene room
@@ -1516,7 +1523,7 @@ static DWORD WINAPI JukeThread(LPVOID u)
             for (int q = 0; q < 6; q++) g_catCnt[q] = 0; for (int q = 0; q < 4; q++) g_callerCnt[q] = 0;
         }
 
-        { static DWORD hb = 0; if (now - hb >= 30000) { hb = now; Log("alive: room=%d ready=%d raw=%d combat=%d endgame=%d inCut=%d noMission=%d sel=%d selB=%d bossOn=%d paused=%d focus=%d bgmVol=%d", g_curRoom, rdyNow, raw, combatState, g_endgame, g_inCut, g_noMission, g_sel, g_selB, g_bossOn, paused, focus, g_bgmCur); } }
+        { static DWORD hb = 0; if (now - hb >= 30000) { hb = now; Log("alive: room=%d ready=%d raw=%d combat=%d endgame=%d inCut=%d noMission=%d benchMode=%d sel=%d selB=%d bossOn=%d paused=%d focus=%d bgmVol=%d", g_curRoom, rdyNow, raw, combatState, g_endgame, g_inCut, g_noMission, g_benchMode, g_sel, g_selB, g_bossOn, paused, focus, g_bgmCur); } }
         g_stage = 5;
         // ---- UI
         if (g_toastUntil && (int)(g_toastUntil - now) < 0 && !g_menu) { g_toastUntil = 0; g_usedW = 0; uiDirty = 0; }
