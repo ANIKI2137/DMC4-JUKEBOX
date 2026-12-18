@@ -1,4 +1,4 @@
-DMC4 JUKEBOX v1.11.5 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
+DMC4 JUKEBOX v1.11.6 - original Devil May Cry 4 (Steam, DX9 exe: DevilMayCry4_DX9.exe)
 
 Plays your own music tracks instead of the game's combat and (optionally) boss music, with an in-game panel.
 Fan-made, free, non-commercial, not affiliated with Capcom. No game files or music are included or modified; it is a
@@ -34,6 +34,13 @@ TESTED
 BUILDING
  See source\build.sh (clang + lld-link + llvm-dlltool; source\imports\*.def create the import libraries; no CRT or
  other libraries). Add -DNO_BG to leave the background picture out.
+
+CHANGES IN 1.11.6
+ - Fixed a one-time, split-second blip of custom music that could still slip through right when entering the title
+   screen's benchmark (the 1.11.5 benchmark fix itself was correct, but the player-class check that detects the
+   benchmark showcase was refreshed one tick too late on the very first combat moment after switching into it, so a
+   replacement track could briefly start before the plugin recognised the showcase and stepped back). The check now
+   runs immediately on that first combat moment instead of waiting for its regular scan interval.
 
 CHANGES IN 1.11.5
  - Fixed music misbehaving in the title screen's benchmark: the jukebox used to react to each of the benchmark's internal
