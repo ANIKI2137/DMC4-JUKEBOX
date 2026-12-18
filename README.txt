@@ -38,9 +38,10 @@ BUILDING
 CHANGES IN 1.11.6
  - Fixed a one-time, split-second blip of custom music that could still slip through right when entering the title
    screen's benchmark (the 1.11.5 benchmark fix itself was correct, but the player-class check that detects the
-   benchmark showcase was refreshed one tick too late on the very first combat moment after switching into it, so a
-   replacement track could briefly start before the plugin recognised the showcase and stepped back). The check now
-   runs immediately on that first combat moment instead of waiting for its regular scan interval.
+   benchmark showcase could still read it before the game had finished setting it up, so a replacement track could
+   briefly start before the plugin recognised the showcase and stepped back). The plugin now keeps re-checking for a
+   short moment right after combat starts, and holds off starting a track during that moment, instead of trusting a
+   single check on the very first tick.
 
 CHANGES IN 1.11.5
  - Fixed music misbehaving in the title screen's benchmark: the jukebox used to react to each of the benchmark's internal
