@@ -1430,10 +1430,10 @@ static DWORD WINAPI JukeThread(LPVOID u)
         // fight rode
         // along into the next mission's fight and silently suppressed its replacement track, producing several
         // seconds of dead silence instead of either track.
-        // 20 was added after 1.11.7: quitting straight out of a fight (rather than backing out through mission
+        // 20 is needed as well: quitting straight out of a fight (rather than backing out through mission
         // select first) can transition through a pre-gameplay screen that reports pause value 20 instead of 216/215
         // -- confirmed from a real log where quitting a fight in room 502 and picking mission 1 straight after
-        // never showed a 216/215 reading at all, so the 1.11.7 clear never fired: g_curRoom stayed
+        // never showed a 216/215 reading at all, so a clear on 216/215 alone never fired: g_curRoom stayed
         // stuck at 502 straight into mission 1's Dante fight, which meant the Dante-readiness preload check (keyed
         // off the *current* room) evaluated against the wrong, stale room and never preloaded -- producing a late,
         // partially-ducked track start (an audible pop) instead of a clean one.
